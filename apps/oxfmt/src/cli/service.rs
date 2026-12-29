@@ -47,14 +47,13 @@ impl FormatService {
         Self { cwd: cwd.into(), format_mode, formatter, allocator_pool }
     }
 
-    /// Process entries as they are received from the channel
+    /// Process entries as they are received from the channel, and return the results in no particular order.
     pub fn run_streaming(
         &self,
         rx_entry: mpsc::Receiver<FormatPlan>,
         tx_error: &DiagnosticSender,
-        tx_success: &mpsc::Sender<SuccessResult>,
-    ) {
-        rx_entry.into_iter().par_bridge().for_each(|plan| {
+    ) -> Vec<SuccessResult> {
+        let format_file = |plan: FormatPlan| {
             let start_time = matches!(self.format_mode, OutputMode::Check).then(Instant::now);
 
             let path = Arc::clone(&plan.path);
@@ -66,7 +65,7 @@ impl FormatService {
             let Ok(source) = source else {
                 let error = OxcDiagnostic::error("Failed to read file");
                 let _ = tx_error.send(wrap_diagnostics(&self.cwd, &path, "", vec![error]));
-                return;
+                return None;
             };
 
             let (code, is_changed) = match self.formatter.format(source, plan) {
@@ -74,7 +73,7 @@ impl FormatService {
                 FormatResult::Error { source_text, diagnostics } => {
                     let _ =
                         tx_error.send(wrap_diagnostics(&self.cwd, &path, source_text, diagnostics));
-                    return;
+                    return None;
                 }
             };
 
@@ -86,13 +85,13 @@ impl FormatService {
                         let error =
                             OxcDiagnostic::error("Failed to save file").with_help(err.to_string());
                         let _ = tx_error.send(wrap_diagnostics(&self.cwd, &path, "", vec![error]));
-                        return;
+                        return None;
                     }
                 }
             }
 
             // Report result
-            let result = match (&self.format_mode, is_changed) {
+            Some(match (&self.format_mode, is_changed) {
                 (OutputMode::Check | OutputMode::ListDifferent, true) => {
                     let display_path = path
                         // Show path relative to `cwd` for cleaner output
@@ -107,8 +106,8 @@ impl FormatService {
                     SuccessResult::Changed(display_path, elapsed)
                 }
                 _ => SuccessResult::Unchanged,
-            };
-            let _ = tx_success.send(result);
-        });
+            })
+        };
+        rx_entry.into_iter().par_bridge().filter_map(format_file).collect()
     }
 }
