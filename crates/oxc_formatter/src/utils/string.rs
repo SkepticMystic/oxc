@@ -545,6 +545,8 @@ mod tests {
         assert_eq!(normalize_string("a\\\r\nb", b'"', true), "a\\\nb");
         // escaped \r -> escaped \n (single CR)
         assert_eq!(normalize_string("a\\\rb", b'"', true), "a\\\nb");
+        // the quotes don't change
+        assert_eq!(normalize_string("a\\\r\nb\rc", b'"', false), "a\\\nb\nc");
     }
 
     #[test]

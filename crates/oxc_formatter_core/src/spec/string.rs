@@ -1,15 +1,18 @@
 use std::borrow::Cow;
 
+use crate::normalize_newlines;
+
 /// Normalizes a string-literal body for the chosen `preferred_quote` byte (`b'"'` / `b'\''`):
 ///
-/// - Escapes any unescaped occurrence of `preferred_quote`
-/// - Unescapes the alternate quote when `quotes_will_change` is `true`
-///   - i.e. the outer delimiter is switching so previously-escaped chars no longer need escaping
 /// - Normalizes line endings (`\r\n` and lone `\r`) to `\n`
+/// - When `quotes_will_change` is `true`, i.e. the outer delimiter is switching to `preferred_quote`
+///   - Escapes any unescaped occurrence of `preferred_quote`
+///   - Unescapes the alternate quote, which no longer needs escaping
 ///
 /// Returns `Cow::Borrowed` when no rewrite was needed (fast path).
 ///
 /// `raw_content` should be the body between the quotes (e.g. for `'foo'` pass `foo`).
+/// When `quotes_will_change` is `false`, any `preferred_quote` in it must be escaped already.
 /// The quote is a raw byte rather than a named type:
 /// this domain owns no quote-style vocabulary, each formatter passes its own option's byte.
 pub fn normalize_string(
@@ -17,6 +20,10 @@ pub fn normalize_string(
     preferred_quote: u8,
     quotes_will_change: bool,
 ) -> Cow<'_, str> {
+    if !quotes_will_change {
+        return normalize_newlines(raw_content);
+    }
+
     // Most strings have no byte to rewrite: find the first one all at once
     let Some(first) = memchr::memchr3(b'\\', b'\r', preferred_quote, raw_content.as_bytes()) else {
         return Cow::Borrowed(raw_content);
@@ -42,7 +49,7 @@ pub fn normalize_string(
                             reduced_string.push('\n');
                         }
                         copy_start = escaped_index + 1;
-                    } else if quotes_will_change && escaped == alternate_quote {
+                    } else if escaped == alternate_quote {
                         bytes.next(); // consume the escaped character
                         // Unescape alternate quotes if quotes are changing
                         reduced_string.push_str(&raw_content[copy_start..byte_index]);
