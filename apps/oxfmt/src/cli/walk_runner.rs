@@ -129,8 +129,6 @@ impl WalkRunner {
 
         // Shared channel for format entries from all scopes
         let (tx_entry, rx_entry) = mpsc::channel::<FormatPlan>();
-        // Collect format results (changed paths or unchanged count)
-        let (tx_success, rx_success) = mpsc::channel();
         // Diagnostic from formatting service
         let (mut diagnostic_service, tx_error) =
             DiagnosticService::new(Box::new(DefaultReporter::default()));
@@ -151,10 +149,10 @@ impl WalkRunner {
 
         // Spawn formatting service on a dedicated thread so it doesn't occupy the rayon pool.
         // It just blocks on `rx_entry` waiting for entries; `par_bridge()` inside still uses rayon.
-        std::thread::spawn(move || {
+        let formatting = std::thread::spawn(move || {
             let format_service =
                 FormatService::new(cwd_for_format, format_mode, source_formatter, num_of_threads);
-            format_service.run_streaming(rx_entry, &tx_error_for_format, &tx_success);
+            format_service.run_streaming(rx_entry, &tx_error_for_format)
         });
 
         // Run scoped walks (root + nested) sends entries to `tx_entry` and errors to `tx_error`.
@@ -197,10 +195,12 @@ impl WalkRunner {
             }
         };
 
-        // Collect results and separate changed paths from unchanged count
+        // Wait for the results, and separate changed paths from unchanged count
         let mut changed_paths: Vec<(String, Option<Duration>)> = vec![];
         let mut unchanged_count: usize = 0;
-        for result in rx_success {
+        let results =
+            formatting.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        for result in results {
             match result {
                 SuccessResult::Changed(path, elapsed) => changed_paths.push((path, elapsed)),
                 SuccessResult::Unchanged => unchanged_count += 1,
